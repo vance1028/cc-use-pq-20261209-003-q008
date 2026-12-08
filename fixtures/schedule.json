@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "screenings": [
+    {
+      "id": "city-matinee",
+      "venue": "Training City Hall",
+      "device": 1,
+      "opensMs": 1795000000010,
+      "closesMs": 1795000000135,
+      "pictureDueMs": 1795000000050,
+      "assistDueMs": 1795000000070,
+      "assistRequired": true
+    },
+    {
+      "id": "hill-matinee",
+      "venue": "Training Hill Hall",
+      "device": 2,
+      "opensMs": 1795000000010,
+      "closesMs": 1795000000135,
+      "pictureDueMs": 1795000000050,
+      "assistDueMs": 1795000000070,
+      "assistRequired": true
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "images": [
+    {
+      "id": 1,
+      "name": "training-controller",
+      "ranges": [
+        {"start": 20, "span": 4, "cue": "request"},
+        {"start": 52, "span": 4, "cue": "picture"},
+        {"start": 120, "span": 4, "cue": "assist"},
+        {"start": 168, "span": 4, "cue": "underrun"},
+        {"start": 208, "span": 4, "cue": "restore"},
+        {"start": 244, "span": 4, "cue": "stop"}
+      ]
+    }
+  ]
+}
