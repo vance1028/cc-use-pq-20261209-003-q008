@@ -36,8 +36,7 @@ export async function analyzeCapture(capture, symbolsBytes, scheduleBytes) {
   const schedule = readSchedule(parseDocument(scheduleBytes, 'schedule'));
   const decoded = await decodeCapture(capture);
   const timeline = reconstruct(decoded, images);
-  const assessment = assessScreenings(schedule, timeline);
-  return {
+  const assessment = assessScreenings(schedule, timeline);  return {
     version: 1,
     capture: {
       bytes: decoded.byteLength, frames: decoded.records.length,

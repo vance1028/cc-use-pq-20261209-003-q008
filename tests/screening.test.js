@@ -17,7 +17,7 @@ function slot(other = {}) {
 }
 
 function schedule(...screenings) {
-  return readSchedule({ version: 1, screenings });
+  return readSchedule({ version: 1, screenings }).byDevice;
 }
 
 function cue(cueName, wallMs, seq, other = {}) {
@@ -32,7 +32,8 @@ function span(other = {}) {
 }
 
 const assess = (events = [], coverage = [span()], window = slot()) =>
-  assessScreenings(schedule(window), { events, coverage }).screenings[0];
+  assessScreenings({ byDevice: schedule(window), assistBindings: new Map() },
+    { events, coverage }).screenings[0];
 
 test('relocated cues across clocks become distinct, auditable screening outcomes', async () => {
   const report = await analyzeCapture(await trainingCapture('incident'), symbols, plan);
@@ -91,9 +92,12 @@ test('windows are half open, adjacent slots can share a boundary, and untimed cu
   const failedBoundary = cue('stop', 300, 5);
   const other = cue('stop', 175, 6, { device: 4 });
   const noClock = cue('assist', null, 7);
-  const assignment = assignEvents(matrix, [first, second, failedBoundary, other, noClock]);
-  assert.deepEqual(assignment.byScreening.get('matinee'), [first]);
-  assert.deepEqual(assignment.byScreening.get('evening'), [second]);
+  const assignment = assignEvents({ byDevice: matrix, assistBindings: new Map() },
+    [first, second, failedBoundary, other, noClock]);
+  assert.deepEqual(assignment.byScreening.get('matinee'),
+    [{ ...first, role: 'play' }]);
+  assert.deepEqual(assignment.byScreening.get('evening'),
+    [{ ...second, role: 'play' }]);
   assert.deepEqual(assignment.unattached, { unplannedDevice: 1, outsideWindow: 1, unknownTime: 1 });
   assert.throws(() => schedule(slot(), slot({ id: 'second', opensMs: 125 })), /overlapping/);
 });
@@ -152,6 +156,19 @@ test('an interval starting at close or ending at open cannot taint a fully cover
   assert.equal(result.distinctRuns, 1);
   assert.equal(result.spans.length, 1);
   assert.equal(index.inspect(slot({ opensMs: 201, closesMs: 204 })).complete, false);
+});
+
+test('assist device bindings are validated and cannot overlap a controller role', () => {
+  assert.throws(() => schedule(slot({ assistDevice: 2 })), /invalid assist device binding/);
+  assert.throws(() => schedule(slot({ assistDevice: 0 })), /invalid assist device binding/);
+  assert.throws(() => schedule(slot({ assistDevice: 9, assistRequired: false })),
+    /assist device binding requires/);
+  const bound = schedule(slot({ assistDevice: 3 }));
+  assert.equal(bound.get(2)[0].assistDevice, 3);
+  // Device 3 cannot simultaneously be a play controller.
+  assert.throws(() => schedule(slot({ assistDevice: 3 }),
+    slot({ id: 'other', device: 3, opensMs: 300, closesMs: 400, pictureDueMs: 335, assistDueMs: 355 })),
+    /both a play controller and an assist device/);
 });
 
 test('malformed public inputs are distinguished from unconfirmed evidence', async () => {

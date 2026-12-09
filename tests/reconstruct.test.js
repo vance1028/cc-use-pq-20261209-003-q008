@@ -87,9 +87,12 @@ test('a repeated physical record is idempotent while a conflicting copy taints t
 });
 
 test('a later acknowledged boot clears old mappings and an old boot cannot reopen a cycle', () => {
+  // A real reboot resumes at a distinct tick; the stale epoch-1 boot that
+  // re-appears after epoch 2 began also carries a distinguishable tick, so the
+  // run separation relies solely on frame contents and survives reordering.
   const records = [boot(0, 0), clock(1, 0, 100), load(2, 2), sample(3, 4),
-    clock(4, 10, 110), boot(0, 0, 2), clock(1, 0, 200), sample(2, 4), clock(3, 10, 210),
-    { ...boot(0, 0), offset: 360 }];
+    clock(4, 10, 110), boot(0, 20, 2), clock(1, 20, 200), sample(2, 24), clock(3, 30, 210),
+    { ...boot(0, 40, 1), offset: 360 }];
   const timeline = reconstruct({ records }, symbols());
   assert.equal(timeline.stats.epochs, 2);
   assert.equal(timeline.stats.ignored, 1);

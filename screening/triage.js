@@ -68,22 +68,50 @@ function planEvidence(screening, spans) {
   for (const entry of screening.interruptions) {
     for (const row of entry.evidence) visit(row, 'interruption');
   }
+  if (screening.assistChannel) {
+    for (const row of screening.assistChannel.requestEvidence) visit(row, 'assist-request');
+    for (const row of screening.assistChannel.retransmitEvidence) visit(row, 'assist-retransmit');
+    for (const row of screening.assistChannel.confirmationEvidence) visit(row, 'assist-confirm');
+  }
   for (const span of spans) {
-    const fields = { kind: 'clock', device: screening.device };
+    const fields = { kind: 'clock', device: span.device };
     add(span.startOffset, 'coverage-start', fields);
     add(span.endOffset, 'coverage-end', fields);
   }
   return [...references.values()].sort((a, b) => a.offset - b.offset);
 }
 
+function channelChecks(screening) {
+  const channel = screening.assistChannel;
+  if (!channel) return [];
+  const checks = [];
+  if (channel.state === 'on-time' || channel.state === 'late') {
+    checks.push(check('assist-channel-ready', 'assist', {
+      state: channel.state, readyMs: channel.readyMs, token: channel.token,
+      retransmits: channel.retransmits
+    }, channel.confirmationEvidence.map(row => row.offset)));
+  } else if (channel.state === 'pending') {
+    checks.push(check('assist-channel-pending', 'assist', { token: channel.token },
+      channel.requestEvidence.map(row => row.offset)));
+  }
+  for (const notice of channel.notices) {
+    checks.push(check('assist-channel-notice', 'assist', { code: notice.code, token: notice.token },
+      [notice.offset]));
+  }
+  return checks;
+}
+
 export function triage(report, id) {
   const screening = report.screenings.find(row => row.id === id);
   if (!screening) throw new Error(`unknown screening: ${id}`);
+  const coveredDevices = new Set([screening.device]);
+  if (screening.assistChannel) coveredDevices.add(screening.assistChannel.assistDevice);
   const coverage = clipCoverage(screening, report.reconstruction.coverage);
-  const spans = report.reconstruction.coverage.filter(span => span.device === screening.device &&
+  const spans = report.reconstruction.coverage.filter(span => coveredDevices.has(span.device) &&
     span.startMs < screening.window.closesMs && span.endMs > screening.window.opensMs);
-  const checks = [...timingChecks(screening), ...interruptionChecks(screening)];
-  const diagnostics = report.reconstruction.issues.filter(issue => issue.device === screening.device);
+  const checks = [...timingChecks(screening), ...interruptionChecks(screening),
+    ...channelChecks(screening)];
+  const diagnostics = report.reconstruction.issues.filter(issue => coveredDevices.has(issue.device));
   if (screening.coverage !== 'complete') {
     checks.unshift(check('coverage-unconfirmed', 'capture', {
       spans: coverage.length,

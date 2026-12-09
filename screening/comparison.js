@@ -24,6 +24,21 @@ function markers(before, after) {
       });
     }
   }
+  const beforeChannel = before.assistChannel;
+  const afterChannel = after.assistChannel;
+  if (beforeChannel || afterChannel) {
+    const state = channel => channel ? channel.state : 'unbound';
+    const ready = channel => channel?.readyMs ?? null;
+    if (state(beforeChannel) !== state(afterChannel) || ready(beforeChannel) !== ready(afterChannel)) {
+      changes.push({
+        marker: 'assist-channel',
+        before: state(beforeChannel), after: state(afterChannel),
+        beforeDelayMs: ready(beforeChannel), afterDelayMs: ready(afterChannel),
+        beforeOffsets: beforeChannel?.confirmationEvidence.map(row => row.offset) ?? [],
+        afterOffsets: afterChannel?.confirmationEvidence.map(row => row.offset) ?? []
+      });
+    }
+  }
   return changes;
 }
 

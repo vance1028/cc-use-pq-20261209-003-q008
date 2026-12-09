@@ -26,7 +26,7 @@ function normalizeEpoch(epoch, images) {
       const symbol = addressSpace.lookup(row.pc);
       const wallMs = epoch.conflicted ? null : clock.wallAt(row.elapsed);
       const clockOffsets = wallMs === null ? [] : clock.witnessAt(row.elapsed);
-      const event = { ...identity, seq: row.seq, offset: row.offset, tick: row.tick,
+      const event = { ...identity, kind: row.kind, seq: row.seq, offset: row.offset, tick: row.tick,
         elapsed: row.elapsed, wallMs, clockOffsets, pc: row.pc, value: row.value, symbol };
       if (wallMs === null) {
         issues.push({ code: 'time-unresolved', device: row.device, seq: row.seq, offset: row.offset });

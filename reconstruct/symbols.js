@@ -1,6 +1,9 @@
 import { isWord, UINT32 } from '../capture/frame.js';
 
-export const CUES = Object.freeze(['request', 'picture', 'assist', 'underrun', 'restore', 'stop']);
+export const CUES = Object.freeze([
+  'request', 'picture', 'assist', 'underrun', 'restore', 'stop',
+  'assist-request', 'assist-confirm'
+]);
 const cueSet = new Set(CUES);
 
 export function readSymbols(document) {

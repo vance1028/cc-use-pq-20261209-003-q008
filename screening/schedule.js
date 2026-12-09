@@ -20,32 +20,54 @@ export function readSchedule(document) {
   }
   const ids = new Set();
   const byDevice = new Map();
+  const assistBindings = new Map();
   for (const raw of document.screenings) {
     if (!raw || !key(raw) || ids.has(raw.id) || !text(raw.venue, 100) ||
         !isWord(raw.device) || !raw.device || typeof raw.assistRequired !== 'boolean') {
       throw new TypeError('invalid or duplicate screening');
     }
-    const { id, venue, device, opensMs, closesMs, pictureDueMs, assistDueMs, assistRequired } = raw;
+    if (raw.assistDevice !== undefined &&
+        (!isWord(raw.assistDevice) || !raw.assistDevice || raw.assistDevice === raw.device)) {
+      throw new TypeError(`invalid assist device binding for ${raw.id}`);
+    }
+    if (raw.assistDevice !== undefined && !raw.assistRequired) {
+      throw new TypeError(`assist device binding requires an assist deadline for ${raw.id}`);
+    }
+    const { id, venue, device, opensMs, closesMs, pictureDueMs, assistDueMs, assistRequired,
+      assistDevice = null } = raw;
     if (![opensMs, closesMs, pictureDueMs, assistDueMs].every(time) ||
         opensMs >= closesMs || pictureDueMs < opensMs || pictureDueMs >= closesMs ||
         assistDueMs < pictureDueMs || assistDueMs >= closesMs) {
       throw new TypeError(`invalid screening window for ${id}`);
     }
     ids.add(id);
-    const window = { id, venue, device, opensMs, closesMs, pictureDueMs, assistDueMs, assistRequired };
+    const window = { id, venue, device, opensMs, closesMs, pictureDueMs, assistDueMs,
+      assistRequired, assistDevice };
     const slots = byDevice.get(device) ?? [];
     slots.push(window);
     byDevice.set(device, slots);
+    if (assistDevice !== null) {
+      const bound = assistBindings.get(assistDevice) ?? [];
+      bound.push(window);
+      assistBindings.set(assistDevice, bound);
+    }
   }
-  for (const slots of byDevice.values()) {
+  for (const device of assistBindings.keys()) {
+    if (byDevice.has(device)) {
+      throw new TypeError(`device ${device} is bound as both a play controller and an assist device`);
+    }
+  }
+  const overlapCheck = (slots, label) => {
     slots.sort((a, b) => a.opensMs - b.opensMs);
     for (let i = 1; i < slots.length; i++) {
       if (slots[i - 1].closesMs > slots[i].opensMs) {
-        throw new TypeError(`overlapping windows for device ${slots[i].device}`);
+        throw new TypeError(`overlapping windows for ${label} ${slots[i].device}`);
       }
     }
-  }
-  return byDevice;
+  };
+  for (const slots of byDevice.values()) overlapCheck(slots, 'device');
+  for (const slots of assistBindings.values()) overlapCheck(slots, 'assist device');
+  return { byDevice, assistBindings };
 }
 
 function slotAt(slots, timeMs) {
@@ -61,11 +83,13 @@ function slotAt(slots, timeMs) {
 }
 
 export function assignEvents(schedule, events) {
+  const { byDevice, assistBindings } = schedule;
   const byScreening = new Map();
   const unattached = { unplannedDevice: 0, outsideWindow: 0, unknownTime: 0 };
   for (const event of events) {
-    const slots = schedule.get(event.device);
-    if (!slots) {
+    const primary = byDevice.get(event.device);
+    const bindings = assistBindings.get(event.device);
+    if (!primary && !bindings) {
       unattached.unplannedDevice++;
       continue;
     }
@@ -73,13 +97,14 @@ export function assignEvents(schedule, events) {
       unattached.unknownTime++;
       continue;
     }
-    const slot = slotAt(slots, event.wallMs);
+    const role = primary ? 'play' : 'assist';
+    const slot = slotAt(primary ?? bindings, event.wallMs);
     if (!slot) {
       unattached.outsideWindow++;
       continue;
     }
     const bucket = byScreening.get(slot.id) ?? [];
-    bucket.push(event);
+    bucket.push({ ...event, role });
     byScreening.set(slot.id, bucket);
   }
   return { byScreening, unattached };

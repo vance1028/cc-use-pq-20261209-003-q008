@@ -1,5 +1,6 @@
 import { assignEvents } from './schedule.js';
 import { CoverageIndex, lane } from './coverage.js';
+import { assessChannel } from './channel.js';
 
 function evidence(event) {
   return {
@@ -38,6 +39,10 @@ class CueFlow {
       return;
     }
     const kind = symbol.cue;
+    if (kind === 'assist-request' || kind === 'assist-confirm') {
+      // Side-channel cues are adjudicated exclusively by assessChannel.
+      return;
+    }
     if (kind === 'request') {
       if (this.request) {
         this.#notice('repeated-request', event);
@@ -113,46 +118,77 @@ class CueFlow {
   }
 }
 
-function assessSlot(slot, events, coverage) {
+function assessSlot(slot, routed, coverage) {
+  const events = routed ?? [];
+  const paired = slot.assistDevice !== null;
+  const playEvents = paired ? events.filter(event => event.role === 'play') : events;
   const { complete, distinctRuns, spans } = coverage.inspect(slot);
   const flow = new CueFlow();
-  if (distinctRuns > 1 || new Set(events.map(lane)).size > 1) flow.unsettled = true;
-  for (const event of events) flow.observe(event);
+  if (distinctRuns > 1 || new Set(playEvents.map(lane)).size > 1) flow.unsettled = true;
+  for (const event of playEvents) flow.observe(event);
   flow.finish(complete);
-  const reliableAbsence = complete && !flow.unsettled;
+
+  let channel = null;
+  if (paired) {
+    channel = assessChannel(slot, events, coverage);
+  }
+  const channelUnsettled = paired &&
+    channel.notices.some(item => item.code !== 'stale-assist-confirm' &&
+      item.code !== 'assist-confirm-superseded-by-reboot');
+  const reliableAbsence = complete && !flow.unsettled && !channelUnsettled;
+
   const request = flow.request ? result('observed', [flow.request]) :
     result(reliableAbsence ? 'missing' : 'undetermined');
   const picture = milestone(flow.picture, slot.pictureDueMs, reliableAbsence, !flow.request);
-  const assist = slot.assistRequired ?
-    milestone(flow.assist, slot.assistDueMs, reliableAbsence, !flow.request) :
-    result('not-required', flow.assist ? [flow.assist] : []);
+  let assist;
+  if (!paired) {
+    assist = slot.assistRequired ?
+      milestone(flow.assist, slot.assistDueMs, reliableAbsence, !flow.request) :
+      result('not-required', flow.assist ? [flow.assist] : []);
+  } else if (channel.state === 'on-time' || channel.state === 'late') {
+    assist = result(channel.state, channel.evidence, {
+      delayMs: Math.max(0, channel.readyMs - slot.assistDueMs),
+      readyMs: channel.readyMs, token: channel.token
+    });
+  } else if (channel.state === 'pending') {
+    assist = result('pending', channel.requestEvidence, {
+      token: channel.token, readyMs: null
+    });
+  } else {
+    assist = result('undetermined', channel.evidence, { readyMs: null, token: channel.token });
+  }
   const stop = flow.stop ? result('observed', [flow.stop]) :
     result(reliableAbsence && flow.request ? 'missing' : 'undetermined');
   const states = [request.state, picture.state, assist.state, stop.state];
   let disposition;
-  if (states.some(state => state === 'late' || state === 'missing') || flow.interruptions.length) {
+  if (states.some(state => state === 'late' || state === 'missing' || state === 'pending') ||
+      flow.interruptions.length) {
     disposition = 'review';
   } else if (!reliableAbsence || states.includes('undetermined')) {
     disposition = 'insufficient';
   } else {
     disposition = 'clear';
   }
-  return {
+  const notices = paired ? [...flow.notices, ...channel.notices.map(item => ({ ...item }))] :
+    flow.notices;
+  const report = {
     id: slot.id, venue: slot.venue, device: slot.device,
     window: { opensMs: slot.opensMs, closesMs: slot.closesMs },
     coverage: complete ? 'complete' : spans.length ? 'partial' : 'unconfirmed',
     request, picture, assist, stop,
-    disposition, interruptions: flow.interruptions, notices: flow.notices
+    disposition, interruptions: flow.interruptions, notices
   };
+  if (paired) report.assistChannel = channel;
+  return report;
 }
 
 export function assessScreenings(schedule, timeline) {
   const { byScreening, unattached } = assignEvents(schedule, timeline.events);
   const coverage = new CoverageIndex(timeline.coverage);
   const screenings = [];
-  for (const slots of schedule.values()) {
+  for (const slots of schedule.byDevice.values()) {
     for (const slot of slots) {
-      screenings.push(assessSlot(slot, byScreening.get(slot.id) ?? [], coverage));
+      screenings.push(assessSlot(slot, byScreening.get(slot.id), coverage));
     }
   }
   screenings.sort((a, b) => a.window.opensMs - b.window.opensMs || a.id.localeCompare(b.id, 'en'));

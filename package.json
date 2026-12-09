@@ -8,6 +8,6 @@
   "scripts": {
     "test": "node --test",
     "build": "node tools/check-syntax.js",
-    "acceptance": "node tools/accept.js && node tools/check-workload.js"
+    "acceptance": "node tools/accept.js && node tools/accept-assist.js && node tools/check-workload.js"
   }
 }

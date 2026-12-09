@@ -8,12 +8,109 @@ function sameRecord(left, right) {
     keys.every(key => key === 'offset' || Object.is(left[key], right[key]));
 }
 
+/**
+ * Restore one device's logical run stream independently of the physical order
+ * in which its frames were captured or interleaved.
+ *
+ * Byte offsets are assigned at decode time from stream position, so they move
+ * when delivery is reordered and cannot identify runs. The order-independent
+ * identity is the boot frame's non-zero epoch: every boot starts a fresh run
+ * with its own sequence space beginning at zero. Records are grouped by the run
+ * they belong to using sequence continuity against each run's anchor, then
+ * sorted by sequence within the run. Every byte copy is retained — identical
+ * re-deliveries and conflicting copies are adjudicated by the state machine —
+ * so the result depends only on frame contents, never on arrival order.
+ */
+function normalizeDevice(stream) {
+  const boots = stream.filter(record => record.kind === 'boot' && record.seq === 0);
+  if (!boots.length) {
+    return [...stream].sort((a, b) => a.seq - b.seq);
+  }
+  // Runs are anchored by boots and ordered purely by their starting tick, which
+  // is frame content and therefore invariant under re-delivery or interleaving.
+  // One run per distinct boot epoch: a duplicate boot carrying an anchored epoch
+  // is a stale re-delivery that joins its epoch's group for the state machine.
+  const anchorByEpoch = new Map();
+  for (const boot of boots) {
+    if (!anchorByEpoch.has(boot.epoch)) {
+      anchorByEpoch.set(boot.epoch, { epoch: boot.epoch, tick: boot.tick });
+    }
+  }
+  const anchors = [...anchorByEpoch.values()]
+    .sort((a, b) => a.tick - b.tick || a.epoch - b.epoch);
+  const groupIndexByEpoch = new Map(anchors.map((anchor, index) => [anchor.epoch, index]));
+  // For each reboot boundary tick, find the contiguous low-sequence prefix that
+  // the restarted run owns: every sequence from zero up to the first gap. The
+  // old run's high tail sequence sits beyond that gap and stays behind.
+  const newRunSeqsAt = new Map();
+  for (const anchor of anchors.slice(1)) {
+    const seqs = [...new Set(stream
+      .filter(record => record.tick === anchor.tick)
+      .map(record => record.seq))].sort((a, b) => a - b);
+    const owned = new Set([0]);
+    for (let i = 1; i < seqs.length && seqs[i] === seqs[i - 1] + 1; i++) {
+      owned.add(seqs[i]);
+    }
+    newRunSeqsAt.set(anchor.tick, owned);
+  }
+  const groups = anchors.map(() => []);
+  for (const boot of boots) groups[groupIndexByEpoch.get(boot.epoch)].push(boot);
+  // A boot frame whose tick differs from its epoch's anchor tick is a stale
+  // re-delivery of an earlier run after a newer run has started. Emit it after
+  // all anchored runs so the state machine records it as an old boot. The
+  // decision uses only frame contents (epoch and tick), never delivery order.
+  const anchorTickByEpoch = new Map(anchors.map(anchor => [anchor.epoch, anchor.tick]));
+  const staleBoots = boots.filter(boot => boot.tick !== anchorTickByEpoch.get(boot.epoch));
+
+  const runIndexAt = (tick, seq, kind) => {
+    let index = 0;
+    while (index + 1 < anchors.length && anchors[index + 1].tick <= tick) index++;
+    if (kind !== 'boot') {
+      const boundary = anchors[index];
+      const owned = boundary && newRunSeqsAt.get(boundary.tick);
+      if (owned && boundary.tick === tick && owned.has(seq)) return index;
+      if (owned && boundary.tick === tick) return index - 1;
+    }
+    return index;
+  };
+  for (const record of stream) {
+    if (record.kind === 'boot' && record.seq === 0) continue;
+    groups[runIndexAt(record.tick, record.seq, record.kind)].push(record);
+  }
+  // Sequence number is authoritative within a run; duplicate copies stay
+  // adjacent so the state machine treats them as one logical record. Stale
+  // boots (an earlier epoch re-delivered after a newer run began) are emitted
+  // last so the state machine classifies them as old boots.
+  const staleSet = new Set(staleBoots);
+  const ordered = [];
+  for (const group of groups) {
+    group.sort((a, b) => a.seq - b.seq);
+    for (const record of group) {
+      if (!staleSet.has(record)) ordered.push(record);
+    }
+  }
+  ordered.push(...staleBoots);
+  return ordered;
+}
+
 export function partitionEpochs(records) {
+  const byDevice = new Map();
+  for (const record of records) {
+    let stream = byDevice.get(record.device);
+    if (!stream) {
+      stream = [];
+      byDevice.set(record.device, stream);
+    }
+    stream.push(record);
+  }
+  const ordered = [];
+  for (const stream of byDevice.values()) ordered.push(...normalizeDevice(stream));
+
   const devices = new Map();
   const issues = [];
   const epochs = [];
   const stats = { duplicates: 0, ignored: 0, gaps: 0 };
-  for (const record of records) {
+  for (const record of ordered) {
     let state = devices.get(record.device);
     if (!state) {
       state = { last: null, epoch: null, seen: new Map(), segment: null, bootIds: new Set() };
